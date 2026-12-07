@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CABE STYLE CLUB</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#06142e;--navy:#0a1f44;--blue:#2f6fed;--sky:#a9c8ff;--paper:#f7f9fc}
+*{box-sizing:border-box}
+body{margin:0;background:var(--navy);color:var(--paper);font:400 17px/1.5 Barlow,system-ui,sans-serif}
+main{max-width:480px;margin:0 auto;padding:28px 20px 60px}
+h1{font:700 54px/.95 'Barlow Condensed',sans-serif;margin:0 0 10px}
+h2{font:700 28px 'Barlow Condensed',sans-serif;margin:28px 0 10px}
+p{margin:0 0 16px;color:var(--sky)}
+input,select,button{font:inherit;border-radius:10px;border:2px solid var(--sky);padding:12px 14px;width:100%;margin-bottom:10px}
+input,select{background:var(--ink);color:var(--paper)}
+button{background:var(--paper);color:var(--navy);font-weight:600;border-color:var(--paper);cursor:pointer;width:auto}
+button.sec{background:none;color:var(--paper);border-color:var(--sky)}
+:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+.card{background:var(--paper);color:var(--navy);border-radius:18px;padding:22px}
+.card p{color:#46598a;margin:0}
+.sellos{display:flex;gap:10px;margin:14px 0}
+.s{flex:1;aspect-ratio:1;border-radius:50%;border:3px dashed #9db4e6;display:grid;place-items:center;font-size:24px}
+.s.on{background:var(--blue);border:3px solid var(--blue);color:#fff}
+.fila{border-top:1px solid #1d3a73;padding:14px 0}
+.fila b{font-size:19px}
+.fila p{margin:0}
+.acc{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.acc select{width:auto;margin:0}.acc button{margin:0}
+.msg{min-height:26px;color:#ffd27d}
+[hidden]{display:none!important}
+</style></head>
+<body><main>
+<h1>CABE STYLE CLUB</h1>
+<p>Cada corte suma. Con 5 sellos, tu próximo servicio es gratis.</p>
+<div class="msg" id="msg" role="status"></div>
+
+<section id="login">
+  <input id="email" type="email" placeholder="Tu correo" autocomplete="email">
+  <button id="entrar">Enviarme el enlace de acceso</button>
+</section>
+
+<section id="cliente" hidden>
+  <div class="card"><b id="nom"></b><div class="sellos" id="sellos"></div><p id="estado"></p></div>
+  <h2>Mis visitas</h2><div id="hist"></div>
+</section>
+
+<section id="admin" hidden>
+  <h2>Registrar cliente</h2>
+  <input id="n" placeholder="Nombre"><input id="t" type="tel" placeholder="Teléfono"><input id="e" type="email" placeholder="Correo con el que entrará">
+  <button id="crear">Guardar cliente</button>
+  <h2>Clientes</h2><div id="lista"></div>
+</section>
+<button class="sec" id="salir" hidden>Cerrar sesión</button>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+// 1) Pega aquí los datos de tu proyecto (Supabase > Project Settings > API)
+const SUPABASE_URL='https://kibqywnjsthdqdgdxwdg.supabase.co', SUPABASE_KEY='sb_publishable_pw3IeFhOxF9FjdJWaExgAw_7-T9_lC6';
+
+const db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const say=t=>$('msg').textContent=t||'';
+const tipos={degradado:'Degradado',corte_con_barba:'Corte con barba',barba:'Barba',domicilio:'Domicilio'};
+
+async function iniciar(){
+  const {data:{session}}=await db.auth.getSession();
+  $('login').hidden=!!session; $('salir').hidden=!session;
+  if(!session) return;
+  await db.rpc('vincular_cuenta');
+  const {data:adm}=await db.rpc('es_admin');
+  if(adm){$('admin').hidden=false;cargarLista();}else{$('cliente').hidden=false;cargarTarjeta();}
+}
+
+$('entrar').onclick=async()=>{
+  const email=$('email').value.trim(); if(!email) return say('Escribe tu correo.');
+  const {error}=await db.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});
+  say(error?'No se pudo enviar el enlace: '+error.message:'Listo. Abre el enlace que te enviamos al correo.');
+};
+$('salir').onclick=async()=>{await db.auth.signOut();location.reload();};
+
+async function cargarTarjeta(){
+  const {data:t}=await db.from('tarjetas').select('sellos,premio_disponible,clientes(nombre)').maybeSingle();
+  if(!t){$('estado').textContent='Tu correo aún no está registrado en el club. Pídele a tu barbero que te registre.';return;}
+  $('nom').textContent=t.clientes.nombre;
+  $('sellos').innerHTML=[1,2,3,4,5].map(i=>`<div class="s ${i<=t.sellos?'on':''}">${i<=t.sellos?'✂':''}</div>`).join('');
+  $('estado').textContent=t.premio_disponible?'¡Completaste los 5 sellos! Tu próximo servicio es gratis.':`Llevas ${t.sellos} de 5 sellos.`;
+  const {data:v}=await db.from('visitas').select('tipo_servicio,sello_otorgado,fecha').order('fecha',{ascending:false}).limit(10);
+  $('hist').innerHTML=(v||[]).map(x=>`<div class="fila">${esc(tipos[x.tipo_servicio])}<p>${new Date(x.fecha).toLocaleDateString('es-CO')}${x.sello_otorgado?', sumó 1 sello':''}</p></div>`).join('')||'<p>Aún no tienes visitas.</p>';
+}
+
+async function cargarLista(){
+  const {data}=await db.from('clientes').select('id,nombre,telefono,tarjetas(sellos,premio_disponible)').order('nombre');
+  $('lista').innerHTML=(data||[]).map(c=>{
+    const t=[].concat(c.tarjetas||{})[0]||{};
+    const op=Object.entries(tipos).map(([k,v])=>`<option value="${k}">${v}${k==='barba'?' (sin sello)':''}</option>`).join('');
+    return `<div class="fila" data-id="${c.id}"><b>${esc(c.nombre)}</b><p>${esc(c.telefono)}. Sellos: ${t.sellos??0} de 5${t.premio_disponible?'. Premio listo':''}</p><div class="acc"><select>${op}</select><button data-a="visita">Registrar visita</button>${t.premio_disponible?'<button class="sec" data-a="canje">Canjear premio</button>':''}</div></div>`;
+  }).join('')||'<p>Aún no hay clientes.</p>';
+}
+
+$('lista').onclick=async e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const f=b.closest('.fila'), id=f.dataset.id, visita=b.dataset.a==='visita';
+  const r=visita
+    ? await db.rpc('registrar_visita',{p_cliente:id,p_tipo:f.querySelector('select').value})
+    : await db.rpc('canjear_premio',{p_cliente:id,p_servicio:prompt('¿Qué servicio gratis se entrega?','Degradado')||'Servicio gratis'});
+  say(r.error?r.error.message:visita?'Visita registrada.':'Premio canjeado. Empieza un nuevo ciclo.');
+  cargarLista();
+};
+
+$('crear').onclick=async()=>{
+  const r=await db.rpc('registrar_cliente',{p_nombre:$('n').value.trim(),p_telefono:$('t').value.trim(),p_email:$('e').value.trim()});
+  say(r.error?r.error.message:'Cliente guardado.');
+  if(!r.error){['n','t','e'].forEach(i=>$(i).value='');cargarLista();}
+};
+
+iniciar();
+</script></body></html>
