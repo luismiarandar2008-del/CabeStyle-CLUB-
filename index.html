@@ -27,6 +27,7 @@ button.sec{background:none;color:var(--paper);border-color:var(--sky)}
 .acc{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .acc select{width:auto;margin:0}.acc button{margin:0}
 .msg{min-height:26px;color:#ffd27d}
+a{color:var(--sky)}.slots{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.slots button{margin:0}
 [hidden]{display:none!important}
 </style></head>
 <body><main>
@@ -42,9 +43,14 @@ button.sec{background:none;color:var(--paper);border-color:var(--sky)}
 <section id="cliente" hidden>
   <div class="card"><b id="nom"></b><div class="sellos" id="sellos"></div><p id="estado"></p></div>
   <h2>Mis visitas</h2><div id="hist"></div>
+  <h2>Reservar cita</h2>
+  <select id="cs"></select><input id="cd" type="date">
+  <div class="slots" id="slots"></div>
+  <h2>Mis citas</h2><div id="mcitas"></div>
 </section>
 
 <section id="admin" hidden>
+  <h2>Citas próximas</h2><div id="citas"></div>
   <h2>Registrar cliente</h2>
   <input id="n" placeholder="Nombre"><input id="t" type="tel" placeholder="Teléfono"><input id="e" type="email" placeholder="Correo con el que entrará">
   <button id="crear">Guardar cliente</button>
@@ -70,7 +76,7 @@ async function iniciar(){
   if(!session) return;
   await db.rpc('vincular_cuenta');
   const {data:adm}=await db.rpc('es_admin');
-  if(adm){$('admin').hidden=false;cargarLista();}else{$('cliente').hidden=false;cargarTarjeta();}
+  if(adm){$('admin').hidden=false;cargarLista();cargarCitas();}else{$('cliente').hidden=false;cargarTarjeta();cargarMisCitas();}
 }
 
 $('entrar').onclick=async()=>{
@@ -113,6 +119,46 @@ $('crear').onclick=async()=>{
   const r=await db.rpc('registrar_cliente',{p_nombre:$('n').value.trim(),p_telefono:$('t').value.trim(),p_email:$('e').value.trim()});
   say(r.error?r.error.message:'Cliente guardado.');
   if(!r.error){['n','t','e'].forEach(i=>$(i).value='');cargarLista();}
+};
+
+// Horario (en horas, 24 h), duración de cada cita en minutos, días cerrados (0 = domingo) y WhatsApp del barbero con 57 al inicio
+const ABRE=9, CIERRA=19, PASO=60, CERRADO=[0], WHATSAPP='573239940645';
+const fh=i=>new Date(i).toLocaleString('es-CO',{timeZone:'America/Bogota',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+const wa=(t,x)=>`https://wa.me/${String(t).replace(/\D/g,'').replace(/^(\d{10})$/,'57$1')}?text=${encodeURIComponent(x)}`;
+$('cs').innerHTML=Object.entries(tipos).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+$('cd').min=new Date().toLocaleDateString('en-CA',{timeZone:'America/Bogota'});
+
+async function verSlots(){
+  const d=$('cd').value, box=$('slots'); box.innerHTML=''; if(!d) return;
+  if(CERRADO.includes(new Date(d+'T12:00:00-05:00').getUTCDay())) return box.innerHTML='<p>Ese día no atendemos.</p>';
+  const {data}=await db.rpc('horas_ocupadas',{p_dia:d});
+  const ocu=new Set((data||[]).map(x=>new Date(x).getTime()));
+  for(let m=ABRE*60;m+PASO<=CIERRA*60;m+=PASO){
+    const hh=String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'), ini=new Date(`${d}T${hh}:00-05:00`);
+    if(ini<new Date()||ocu.has(ini.getTime())) continue;
+    const b=document.createElement('button'); b.className='sec'; b.textContent=hh; b.dataset.i=ini.toISOString(); box.append(b);
+  }
+  if(!box.children.length) box.innerHTML='<p>No quedan horarios ese día.</p>';
+}
+$('cd').onchange=verSlots;
+$('slots').onclick=async e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const r=await db.rpc('reservar_cita',{p_tipo:$('cs').value,p_inicio:b.dataset.i});
+  say(r.error?r.error.message:'Cita solicitada. Avísale a tu barbero por WhatsApp (botón en Mis citas) para confirmarla.');
+  verSlots(); cargarMisCitas();
+};
+async function cargarMisCitas(){
+  const {data}=await db.from('citas').select('tipo_servicio,inicio,estado').gte('inicio',new Date().toISOString()).neq('estado','cancelada').order('inicio');
+  $('mcitas').innerHTML=(data||[]).map(c=>`<div class="fila">${esc(tipos[c.tipo_servicio])}<p>${fh(c.inicio)}. ${esc(c.estado)}</p>${c.estado==='pendiente'?`<a href="${wa(WHATSAPP,'Hola, reservé en CABE STYLE CLUB: '+tipos[c.tipo_servicio]+', '+fh(c.inicio)+'.')}" target="_blank" rel="noopener">Avisar por WhatsApp</a>`:''}</div>`).join('')||'<p>No tienes citas próximas.</p>';
+}
+async function cargarCitas(){
+  const {data}=await db.from('citas').select('id,tipo_servicio,inicio,estado,clientes(nombre,telefono)').in('estado',['pendiente','confirmada']).gte('inicio',new Date(Date.now()-864e5).toISOString()).order('inicio');
+  $('citas').innerHTML=(data||[]).map(c=>`<div class="fila" data-id="${c.id}"><b>${esc(c.clientes.nombre)}</b><p>${esc(tipos[c.tipo_servicio])}, ${fh(c.inicio)}. ${esc(c.estado)}</p><div class="acc">${c.estado==='pendiente'?'<button data-e="confirmada">Confirmar</button>':'<button data-e="realizada">Realizada, sumar sello</button>'}<button class="sec" data-e="cancelada">Cancelar</button><a href="${wa(c.clientes.telefono,'Hola '+c.clientes.nombre+', tu cita en CABE STYLE: '+fh(c.inicio)+'.')}" target="_blank" rel="noopener">WhatsApp</a></div></div>`).join('')||'<p>No hay citas pendientes.</p>';
+}
+$('citas').onclick=async e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const r=await db.rpc('cambiar_estado_cita',{p_cita:b.closest('.fila').dataset.id,p_estado:b.dataset.e});
+  say(r.error?r.error.message:'Cita actualizada.'); cargarCitas(); cargarLista();
 };
 
 iniciar();
